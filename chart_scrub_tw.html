@@ -1,0 +1,1575 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chart-Scrub TW — 台灣繁體中文臨床病歷去識別化工具</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- PapaParse 用於高效解析 CSV -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Google Fonts: Inter & Noto Sans TC -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans TC', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* 自訂捲軸與高亮標記樣式 */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+        .phi-token {
+            cursor: pointer;
+            transition: all 0.15s ease;
+            border-bottom-width: 2px;
+            padding: 1px 4px;
+            border-radius: 4px;
+            font-weight: 500;
+            display: inline;
+        }
+        .phi-token:hover {
+            filter: brightness(0.95);
+            box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+        }
+        .phi-dismissed {
+            background-color: #fef3c7 !important;
+            color: #92400e !important;
+            border-bottom: 2px dashed #d97706 !important;
+            text-decoration: none;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans antialiased min-h-screen flex flex-col">
+
+    <!-- 頂部資安聲明橫幅 -->
+    <div class="bg-teal-900 text-teal-50 text-xs py-1.5 px-4 border-b border-teal-800">
+        <div class="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-1">
+            <div class="flex items-center space-x-2">
+                <i data-lucide="shield-check" class="w-4 h-4 text-emerald-400 shrink-0"></i>
+                <span class="font-medium">100% 瀏覽器本地端運算（Zero-Network / Offline-Safe），所有病歷與敏感資料絕不離開您的電腦。</span>
+            </div>
+            <span class="text-teal-300 hidden md:inline">參考 drpwchen/chart-scrub 台灣繁體中文規則式架構</span>
+        </div>
+    </div>
+
+    <!-- 主導覽列 -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+            <button onclick="goHome()" class="flex items-center space-x-3 text-left group focus:outline-none cursor-pointer" title="回到首頁 / 管理已上傳檔案">
+                <div class="bg-teal-600 group-hover:bg-teal-700 text-white p-2 rounded-xl shadow-sm transition-colors">
+                    <i data-lucide="file-lock-2" class="w-6 h-6"></i>
+                </div>
+                <div>
+                    <div class="flex items-center space-x-2">
+                        <h1 class="text-lg font-bold text-slate-900 tracking-tight group-hover:text-teal-700 transition-colors">Chart-Scrub TW</h1>
+                        <span class="text-[11px] font-semibold bg-teal-50 text-teal-700 border border-teal-200 px-2 py-0.5 rounded-full">臨床病歷去識別化</span>
+                    </div>
+                    <p class="text-xs text-slate-500 hidden sm:block">Rule-based De-identification & Pseudonymisation for Traditional Chinese</p>
+                </div>
+            </button>
+
+            <div class="flex items-center space-x-2 sm:space-x-3">
+                <button id="btn-go-home" onclick="goHome()" class="hidden inline-flex items-center px-3 py-2 border border-slate-300 text-xs sm:text-sm font-medium rounded-xl text-slate-700 bg-white hover:bg-slate-50 transition-colors cursor-pointer">
+                    <i data-lucide="folder-kanban" class="w-4 h-4 mr-1.5 text-slate-500"></i>
+                    <span>回首頁 / 管理檔案</span>
+                    <span id="nav-file-count" class="ml-1.5 bg-teal-100 text-teal-800 px-1.5 py-0.5 rounded-full text-xs font-bold">0</span>
+                </button>
+
+                <label for="file-upload" class="inline-flex items-center px-3.5 py-2 border border-transparent text-xs sm:text-sm font-medium rounded-xl shadow-sm text-white bg-teal-600 hover:bg-teal-700 transition-colors cursor-pointer">
+                    <i data-lucide="upload" class="w-4 h-4 mr-1.5"></i>
+                    <span>上傳 CSV / TXT</span>
+                </label>
+                <input id="file-upload" type="file" accept=".csv, .txt" multiple class="hidden" onchange="handleFileUpload(event)">
+            </div>
+        </div>
+    </header>
+
+    <!-- 全域提示訊息 Toast -->
+    <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col space-y-2 pointer-events-none"></div>
+
+    <!-- 主內容區 -->
+    <main class="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        
+        <!-- ==================== 首頁：乾淨的多檔案上傳與管理中心 ==================== -->
+        <div id="home-view" class="my-4 space-y-8">
+            <div id="drop-zone" class="max-w-3xl mx-auto border-2 border-dashed border-slate-300 rounded-2xl p-10 sm:p-14 text-center bg-white hover:border-teal-500 hover:bg-teal-50/20 transition-all cursor-pointer shadow-sm">
+                <div class="w-16 h-16 bg-teal-50 text-teal-600 border border-teal-100 rounded-2xl flex items-center justify-center mx-auto mb-5">
+                    <i data-lucide="file-up" class="w-8 h-8"></i>
+                </div>
+                <h2 class="text-xl sm:text-2xl font-bold text-slate-900 mb-2">拖曳 CSV 或 TXT 病歷檔案至此處</h2>
+                <p class="text-sm text-slate-500 mb-6 max-w-lg mx-auto leading-relaxed">
+                    支援一次選取或分批新增多個 <code class="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 font-mono">.csv</code> 與 <code class="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 font-mono">.txt</code> 檔案，自動偵測 UTF-8 與 Big5（繁體中文）編碼。
+                </p>
+                
+                <div class="flex flex-col sm:flex-row items-center justify-center gap-3">
+                    <button onclick="document.getElementById('file-upload').click()" class="px-6 py-3 bg-teal-600 text-white font-medium text-sm rounded-xl hover:bg-teal-700 shadow-sm transition-colors inline-flex items-center cursor-pointer">
+                        <i data-lucide="folder-open" class="w-4 h-4 mr-2"></i>
+                        選擇本地檔案（可多選）
+                    </button>
+                    
+                    <div class="flex items-center space-x-2 text-xs text-slate-500 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+                        <label for="default-encoding-select" class="font-medium">預設編碼：</label>
+                        <select id="default-encoding-select" class="bg-white border border-slate-300 rounded-lg py-1 px-2 text-slate-700 focus:outline-none focus:border-teal-500">
+                            <option value="auto" selected>自動偵測 (UTF-8 / Big5)</option>
+                            <option value="UTF-8">強制 UTF-8</option>
+                            <option value="Big5">強制 Big5 (繁體中文舊系統)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 已載入檔案清單 -->
+            <div id="loaded-files-section" class="hidden max-w-4xl mx-auto space-y-4">
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center space-x-2">
+                        <h3 class="text-base font-bold text-slate-900">已載入的待處理檔案</h3>
+                        <span id="home-files-badge" class="text-xs bg-teal-100 text-teal-800 px-2.5 py-0.5 rounded-full font-bold">0 個檔案</span>
+                    </div>
+                    <button onclick="clearAllFiles()" class="text-xs text-slate-500 hover:text-red-600 px-2.5 py-1 rounded-lg hover:bg-red-50 transition-colors cursor-pointer">
+                        清空全部檔案
+                    </button>
+                </div>
+
+                <div id="loaded-files-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <!-- 動態生成檔案卡片 -->
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== 工作區：規則設定與互動式去識別化 ==================== -->
+        <div id="workspace" class="hidden space-y-6">
+            
+            <!-- 頂部已載入檔案快速切換頁籤列 -->
+            <div class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm flex items-center justify-between gap-3 flex-wrap">
+                <div class="flex items-center space-x-2 overflow-x-auto max-w-full pb-1 sm:pb-0" id="file-tabs-bar">
+                    <!-- 動態產生檔案頁籤 -->
+                </div>
+                <div class="flex items-center space-x-2 shrink-0">
+                    <button onclick="document.getElementById('file-upload').click()" class="text-xs font-medium text-teal-700 hover:text-teal-800 bg-teal-50 hover:bg-teal-100 px-3 py-1.5 rounded-xl inline-flex items-center transition-colors cursor-pointer">
+                        <i data-lucide="plus" class="w-3.5 h-3.5 mr-1"></i>
+                        新增檔案
+                    </button>
+                </div>
+            </div>
+
+            <!-- 主要雙欄架構：左側「去識別化規則引擎控制面板」 + 右側「互動檢視與匯出」 -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                
+                <!-- 左側控制面板 (4 cols) -->
+                <aside class="lg:col-span-4 space-y-5 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    
+                    <!-- 1. 去識別化模式切換 -->
+                    <div>
+                        <h3 class="text-sm font-bold text-slate-900 flex items-center space-x-1.5 mb-3">
+                            <i data-lucide="sliders-horizontal" class="w-4 h-4 text-teal-600"></i>
+                            <span>1. 去識別化處理模式</span>
+                        </h3>
+                        <div class="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+                            <button id="mode-redact-btn" onclick="setDeidMode('redact')" class="py-2 px-3 text-xs font-bold rounded-lg bg-white text-teal-700 shadow-sm transition-all cursor-pointer">
+                                遮罩模式 (Redaction)
+                            </button>
+                            <button id="mode-pseudo-btn" onclick="setDeidMode('pseudonymise')" class="py-2 px-3 text-xs font-medium rounded-lg text-slate-600 hover:text-slate-900 transition-all cursor-pointer">
+                                假名化 (Pseudonymise)
+                            </button>
+                        </div>
+
+                        <!-- 遮罩模式子選項 -->
+                        <div id="redact-options" class="mt-3 p-3 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2">
+                            <label class="block text-xs font-medium text-slate-700">遮罩替換格式：</label>
+                            <select id="mask-style-select" onchange="runDeidentification()" class="w-full text-xs border border-slate-300 rounded-lg py-1.5 px-2.5 bg-white">
+                                <option value="tag" selected>類別標籤格式（如 [姓名]、[身分證字號]）</option>
+                                <option value="stars">固定星號遮罩（********）</option>
+                                <option value="char">等長星號遮罩（依原文字數替換為 *）</option>
+                            </select>
+                        </div>
+
+                        <!-- 假名化模式子選項 -->
+                        <div id="pseudo-options" class="hidden mt-3 p-3 bg-indigo-50/60 rounded-xl border border-indigo-100 space-y-2">
+                            <p class="text-xs text-indigo-900 leading-relaxed">
+                                相同實體將替換為一致代號（如 <code class="bg-white px-1 rounded border border-indigo-200">PERSON_001</code>、<code class="bg-white px-1 rounded border border-indigo-200">MRN_001</code>），可匯出對照表供研究還原。
+                            </p>
+                            <label class="flex items-center space-x-2 text-xs text-indigo-900 cursor-pointer pt-1">
+                                <input type="checkbox" id="cross-file-pseudo" checked onchange="runDeidentification()" class="rounded text-indigo-600 focus:ring-indigo-500">
+                                <span>跨檔案維持相同實體代號一致性</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <hr class="border-slate-100">
+
+                    <!-- 2. 偵測規則庫開關 -->
+                    <div>
+                        <div class="flex items-center justify-between mb-2.5">
+                            <h3 class="text-sm font-bold text-slate-900 flex items-center space-x-1.5">
+                                <i data-lucide="scan-search" class="w-4 h-4 text-teal-600"></i>
+                                <span>2. 台灣臨床 PHI 偵測規則</span>
+                            </h3>
+                            <button onclick="toggleAllRules()" class="text-[11px] text-teal-600 hover:underline cursor-pointer">全選/取消</button>
+                        </div>
+                        
+                        <div class="space-y-2" id="rules-checklist">
+                            <!-- 動態生成 7 大規則核取方塊與即時命中數 -->
+                        </div>
+
+                        <!-- 日期平移選項 -->
+                        <div class="mt-3 p-3 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2">
+                            <div class="flex items-center justify-between">
+                                <label class="flex items-center space-x-2 text-xs font-medium text-slate-700 cursor-pointer">
+                                    <input type="checkbox" id="date-shift-toggle" onchange="runDeidentification()" class="rounded text-teal-600 focus:ring-teal-500">
+                                    <span>啟用日期平移 (Date Shifting)</span>
+                                </label>
+                                <span id="date-shift-badge" class="text-[11px] font-mono bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded">+0 天</span>
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <input type="number" id="date-shift-days" value="37" min="-3650" max="3650" onchange="runDeidentification()" class="w-20 text-xs border border-slate-300 rounded-lg py-1 px-2 bg-white">
+                                <span class="text-[11px] text-slate-500">天（保留住院與追蹤時間差）</span>
+                                <button onclick="randomizeDateShift()" title="隨機產生平移天數" class="text-[11px] bg-white border border-slate-300 hover:bg-slate-100 px-2 py-1 rounded-lg text-slate-600 cursor-pointer">隨機</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <hr class="border-slate-100">
+
+                    <!-- 3. 自訂敏感詞與醫學白名單 -->
+                    <div class="space-y-3">
+                        <h3 class="text-sm font-bold text-slate-900 flex items-center space-x-1.5">
+                            <i data-lucide="book-key" class="w-4 h-4 text-teal-600"></i>
+                            <span>3. 自訂詞庫與醫學白名單</span>
+                        </h3>
+
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">額外強制去識別詞彙（逗號或換行分隔）：</label>
+                            <textarea id="custom-denylist" rows="2" oninput="runDeidentification()" placeholder="例如：台大醫院, 榮總, 特定專案名稱..." class="w-full text-xs border border-slate-300 rounded-xl p-2 focus:ring-teal-500 focus:border-teal-500"></textarea>
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-medium text-slate-700 mb-1">醫學白名單 Allowlist（避免誤殺專有名詞）：</label>
+                            <textarea id="custom-allowlist" rows="2" oninput="runDeidentification()" class="w-full text-xs border border-slate-300 rounded-xl p-2 focus:ring-teal-500 focus:border-teal-500 text-slate-600">MRSA, MSSA, WBC, RBC, HbA1c, CT, MRI, EKG, ECG, ICU, OPD, ER, BP, HR, SpO2, COVID-19</textarea>
+                        </div>
+                    </div>
+                </aside>
+
+                <!-- 右側檢視與操作主區 (8 cols) -->
+                <div class="lg:col-span-8 space-y-5">
+                    
+                    <!-- 檔案資訊、編碼切換與安全匯出列 -->
+                    <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div class="flex items-center space-x-3 min-w-0">
+                            <div id="active-file-icon" class="p-2.5 bg-teal-50 text-teal-700 rounded-xl shrink-0">
+                                <i data-lucide="file-text" class="w-5 h-5"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <div class="flex items-center space-x-2">
+                                    <h2 id="active-file-name" class="text-base font-bold text-slate-900 truncate">report.txt</h2>
+                                    <span id="active-file-type-badge" class="text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded uppercase">TXT</span>
+                                </div>
+                                <div class="flex items-center space-x-3 text-xs text-slate-500 mt-0.5">
+                                    <span id="active-file-meta">大小：0 KB</span>
+                                    <span>•</span>
+                                    <span class="inline-flex items-center space-x-1">
+                                        <span>編碼：</span>
+                                        <select id="active-file-encoding" onchange="reloadActiveFileEncoding(this.value)" class="border border-slate-200 rounded px-1.5 py-0.5 text-xs bg-slate-50 text-slate-700 cursor-pointer">
+                                            <option value="UTF-8">UTF-8</option>
+                                            <option value="Big5">Big5</option>
+                                        </select>
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 匯出操作按鈕群 -->
+                        <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            <button onclick="exportDeidentifiedFile()" class="inline-flex items-center px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-medium rounded-xl shadow-sm transition-colors cursor-pointer">
+                                <i data-lucide="download" class="w-4 h-4 mr-1.5"></i>
+                                <span id="export-btn-label">下載去識別檔案</span>
+                            </button>
+                            <button id="export-mapping-btn" onclick="openMappingModal()" class="hidden inline-flex items-center px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs sm:text-sm font-medium rounded-xl transition-colors cursor-pointer">
+                                <i data-lucide="key-round" class="w-4 h-4 mr-1.5"></i>
+                                <span>假名對照表</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 偵測統計摘要卡片列 -->
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div class="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm">
+                            <p class="text-xs text-slate-500">總偵測敏感項目</p>
+                            <p id="stat-total-phi" class="text-2xl font-bold text-slate-900 mt-0.5">0</p>
+                        </div>
+                        <div class="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm">
+                            <p class="text-xs text-slate-500">已執行去識別</p>
+                            <p id="stat-redacted-phi" class="text-2xl font-bold text-teal-600 mt-0.5">0</p>
+                        </div>
+                        <div class="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm">
+                            <p class="text-xs text-slate-500">人工保留 (白名單/略過)</p>
+                            <p id="stat-dismissed-phi" class="text-2xl font-bold text-amber-600 mt-0.5">0</p>
+                        </div>
+                        <div class="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm">
+                            <p class="text-xs text-slate-500">相異實體數 (假名化)</p>
+                            <p id="stat-unique-entities" class="text-2xl font-bold text-indigo-600 mt-0.5">0</p>
+                        </div>
+                    </div>
+
+                    <!-- ==================== 檢視模式 A：TXT 純文字左右對照檢視 ==================== -->
+                    <div id="txt-viewer-container" class="hidden space-y-4">
+                        <div class="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-2">
+                            <div class="flex items-center space-x-2">
+                                <i data-lucide="mouse-pointer-click" class="w-4 h-4 text-amber-600 shrink-0"></i>
+                                <span><strong>Human-in-the-Loop 人工覆核：</strong>點擊左側原文中任一高亮標記，可切換「保留原文（琥珀色虛線）」或「恢復去識別」。</span>
+                            </div>
+                            <button onclick="resetDismissedTokens()" class="text-amber-700 hover:underline font-medium shrink-0 cursor-pointer">重設人工覆核</button>
+                        </div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <!-- 左側：原文與高亮標記 -->
+                            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
+                                <div class="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between">
+                                    <span class="text-xs font-bold text-slate-700">原始病歷文本（點擊標記切換狀態）</span>
+                                    <span class="text-[11px] text-slate-400">Original Text</span>
+                                </div>
+                                <div id="txt-original-pane" class="p-4 text-sm leading-relaxed whitespace-pre-wrap font-sans max-h-[540px] overflow-y-auto text-slate-800"></div>
+                            </div>
+
+                            <!-- 右側：去識別後結果 -->
+                            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
+                                <div class="bg-teal-50/70 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between">
+                                    <span class="text-xs font-bold text-teal-900">去識別化輸出預覽</span>
+                                    <button onclick="copyDeidentifiedText()" class="text-xs text-teal-700 hover:text-teal-900 inline-flex items-center space-x-1 font-medium cursor-pointer">
+                                        <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                                        <span>複製結果</span>
+                                    </button>
+                                </div>
+                                <div id="txt-result-pane" class="p-4 text-sm leading-relaxed whitespace-pre-wrap font-sans max-h-[540px] overflow-y-auto text-slate-800 bg-slate-50/30"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ==================== 檢視模式 B：CSV 表格欄位勾選與雙欄對照 ==================== -->
+                    <div id="csv-viewer-container" class="hidden space-y-4">
+                        
+                        <!-- CSV 欄位選擇器 -->
+                        <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+                            <div class="flex items-center justify-between flex-wrap gap-2">
+                                <div>
+                                    <h3 class="text-sm font-bold text-slate-900">選擇要執行去識別化的 CSV 欄位</h3>
+                                    <p class="text-xs text-slate-500">未勾選的欄位（例如診斷碼 ICD-10、檢驗數值）將完整保留原始資料</p>
+                                </div>
+                                <div class="flex items-center space-x-2">
+                                    <button onclick="selectAllCsvColumns(true)" class="text-xs text-teal-700 hover:bg-teal-50 px-2.5 py-1 rounded-lg border border-teal-200 cursor-pointer">全選欄位</button>
+                                    <button onclick="selectAllCsvColumns(false)" class="text-xs text-slate-600 hover:bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200 cursor-pointer">全部取消</button>
+                                </div>
+                            </div>
+                            <div id="csv-columns-selector" class="flex flex-wrap gap-2 pt-1">
+                                <!-- 動態生成欄位勾選按鈕 -->
+                            </div>
+                        </div>
+
+                        <!-- CSV 搜尋與顯示模式控制 -->
+                        <div class="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
+                            <div class="relative w-full sm:w-80">
+                                <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
+                                <input type="text" id="csv-search-input" oninput="renderCsvPreviewTable()" placeholder="搜尋表格內容或敏感詞..." class="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-300 rounded-xl focus:ring-teal-500 focus:border-teal-500">
+                            </div>
+                            <div class="flex items-center space-x-3 text-xs">
+                                <label class="inline-flex items-center space-x-1.5 cursor-pointer">
+                                    <input type="checkbox" id="csv-only-modified" onchange="renderCsvPreviewTable()" class="rounded text-teal-600 focus:ring-teal-500">
+                                    <span class="text-slate-700 font-medium">僅顯示含敏感資訊的資料列</span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- CSV 雙欄對照預覽表 -->
+                        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                            <div class="overflow-x-auto max-h-[520px]">
+                                <table class="min-w-full divide-y divide-slate-200 text-xs" id="csv-preview-table">
+                                    <thead class="bg-slate-50 sticky top-0 z-10" id="csv-table-head"></thead>
+                                    <tbody class="divide-y divide-slate-200 bg-white" id="csv-table-body"></tbody>
+                                </table>
+                            </div>
+                            <div class="bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+                                <span id="csv-table-info">顯示第 1 - 20 筆</span>
+                                <div class="flex items-center space-x-2" id="csv-pagination"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- 假名化對照表安全檢視與匯出 Modal -->
+    <div id="mapping-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-2xl w-full shadow-xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]">
+            <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-indigo-50/60">
+                <div class="flex items-center space-x-2">
+                    <i data-lucide="key-round" class="w-5 h-5 text-indigo-600"></i>
+                    <h3 class="text-base font-bold text-slate-900">假名化對照表 (Re-identification Mapping Table)</h3>
+                </div>
+                <button onclick="closeMappingModal()" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            
+            <div class="p-5 overflow-y-auto space-y-4">
+                <div class="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-800 flex items-start space-x-2">
+                    <i data-lucide="alert-triangle" class="w-4 h-4 text-red-600 shrink-0 mt-0.5"></i>
+                    <div>
+                        <strong>機密資安警語：</strong>此對照表包含原始病患識別資訊與假名代號之對應關係。請務必將此檔案與去識別化資料<strong>分開加密儲存</strong>，並遵守《個人資料保護法》與人體試驗委員會 (IRB) 規範。
+                    </div>
+                </div>
+
+                <div class="border border-slate-200 rounded-xl overflow-hidden">
+                    <table class="min-w-full divide-y divide-slate-200 text-xs">
+                        <thead class="bg-slate-50">
+                            <tr>
+                                <th class="px-3 py-2 text-left font-bold text-slate-700">假名代號 (Pseudonym)</th>
+                                <th class="px-3 py-2 text-left font-bold text-slate-700">類別</th>
+                                <th class="px-3 py-2 text-left font-bold text-slate-700">原始敏感內容</th>
+                            </tr>
+                        </thead>
+                        <tbody id="mapping-table-body" class="divide-y divide-slate-200 bg-white"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end space-x-2">
+                <button onclick="closeMappingModal()" class="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 cursor-pointer">關閉</button>
+                <button onclick="downloadMappingJSON()" class="px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-sm inline-flex items-center cursor-pointer">
+                    <i data-lucide="download" class="w-3.5 h-3.5 mr-1.5"></i>
+                    下載 mapping_table.json
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // =========================================================================
+        // 1. 台灣繁體中文臨床 PHI 規則定義與色彩設定 (參考 chart-scrub 設計)
+        // =========================================================================
+        const RULE_DEFINITIONS = [
+            {
+                id: 'TW_ID',
+                label: '身分證 / 居留證號',
+                tag: '[身分證字號]',
+                prefix: 'TWID',
+                enabled: true,
+                badgeClass: 'bg-rose-100 text-rose-800 border-rose-300',
+                dotClass: 'bg-rose-500'
+            },
+            {
+                id: 'MRN',
+                label: '病歷號 / 住院號 / 健保卡',
+                tag: '[病歷號]',
+                prefix: 'MRN',
+                enabled: true,
+                badgeClass: 'bg-purple-100 text-purple-800 border-purple-300',
+                dotClass: 'bg-purple-500'
+            },
+            {
+                id: 'NAME',
+                label: '姓名 (病患 / 家屬 / 醫護)',
+                tag: '[姓名]',
+                prefix: 'PERSON',
+                enabled: true,
+                badgeClass: 'bg-blue-100 text-blue-800 border-blue-300',
+                dotClass: 'bg-blue-500'
+            },
+            {
+                id: 'PHONE',
+                label: '手機與市話號碼',
+                tag: '[電話]',
+                prefix: 'PHONE',
+                enabled: true,
+                badgeClass: 'bg-amber-100 text-amber-800 border-amber-300',
+                dotClass: 'bg-amber-500'
+            },
+            {
+                id: 'DATE',
+                label: '日期與生日 (西元 / 民國年)',
+                tag: '[生日/日期]',
+                prefix: 'DATE',
+                enabled: true,
+                badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+                dotClass: 'bg-emerald-500'
+            },
+            {
+                id: 'ADDRESS',
+                label: '台灣地址 (縣市路街巷弄號)',
+                tag: '[地址]',
+                prefix: 'ADDR',
+                enabled: true,
+                badgeClass: 'bg-orange-100 text-orange-800 border-orange-300',
+                dotClass: 'bg-orange-500'
+            },
+            {
+                id: 'EMAIL_ID',
+                label: 'Email / 網址 / 帳號',
+                tag: '[Email/網路識別]',
+                prefix: 'NET',
+                enabled: true,
+                badgeClass: 'bg-cyan-100 text-cyan-800 border-cyan-300',
+                dotClass: 'bg-cyan-500'
+            }
+        ];
+
+        // 台灣常見姓氏庫（前 120 大姓氏，搭配上下文與姓名結構判斷，避免誤殺一般醫學詞彙）
+        const TW_SURNAMES = "陳林黃張李王吳劉蔡楊許鄭謝郭洪曾邱廖賴周徐蘇葉莊呂江何蕭羅高潘簡朱鍾游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓馬阮董唐藍蔣石古紀姚連馮歐程湯黃田康姜汪白鄒尤巫鐘黎塗龔嚴韓袁金童陸夏柳邵";
+
+        // =========================================================================
+        // 2. 全域應用程式狀態
+        // =========================================================================
+        const appState = {
+            files: [],             // { id, name, ext, size, rawBuffer, encoding, rawText, csvHeaders, csvRows, selectedCols, dismissedKeys: Set() }
+            activeFileId: null,
+            mode: 'redact',        // 'redact' | 'pseudonymise'
+            globalPseudoMap: new Map(), // key: `${category}::${originalText}` -> pseudonym string
+            pseudoCounters: {},    // category -> count
+            currentRuleHits: {},   // category -> count (for active file)
+            csvPage: 1,
+            csvPageSize: 20
+        };
+
+        document.addEventListener('DOMContentLoaded', () => {
+            renderRulesChecklist();
+            setupDragAndDrop();
+            if (window.lucide) lucide.createIcons();
+        });
+
+        function refreshIcons() {
+            if (window.lucide) lucide.createIcons();
+        }
+
+        // =========================================================================
+        // 3. 提示訊息 Toast
+        // =========================================================================
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            const styles = {
+                info: 'bg-slate-800 text-white',
+                success: 'bg-teal-700 text-white',
+                warning: 'bg-amber-600 text-white',
+                error: 'bg-red-600 text-white'
+            };
+            toast.className = `${styles[type] || styles.info} px-4 py-2.5 rounded-xl shadow-lg text-xs sm:text-sm font-medium transition-all duration-300 translate-y-2 opacity-0 pointer-events-auto`;
+            toast.textContent = message;
+            container.appendChild(toast);
+            requestAnimationFrame(() => toast.classList.remove('translate-y-2', 'opacity-0'));
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 3200);
+        }
+
+        // =========================================================================
+        // 4. 檔案上傳與編碼自動偵測 (UTF-8 / Big5)
+        // =========================================================================
+        function setupDragAndDrop() {
+            const dropZone = document.getElementById('drop-zone');
+            if (!dropZone) return;
+
+            ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(evt => {
+                dropZone.addEventListener(evt, e => { e.preventDefault(); e.stopPropagation(); });
+            });
+            ['dragenter', 'dragover'].forEach(evt => {
+                dropZone.addEventListener(evt, () => dropZone.classList.add('border-teal-500', 'bg-teal-50/40'));
+            });
+            ['dragleave', 'drop'].forEach(evt => {
+                dropZone.addEventListener(evt, () => dropZone.classList.remove('border-teal-500', 'bg-teal-50/40'));
+            });
+            dropZone.addEventListener('drop', e => {
+                const files = Array.from(e.dataTransfer.files);
+                if (files.length > 0) handleFiles(files);
+            });
+        }
+
+        function handleFileUpload(event) {
+            const files = Array.from(event.target.files);
+            if (files.length > 0) handleFiles(files);
+            event.target.value = '';
+        }
+
+        function decodeBufferWithDetection(buffer, preferredEncoding) {
+            if (preferredEncoding === 'UTF-8' || preferredEncoding === 'Big5') {
+                const decoder = new TextDecoder(preferredEncoding);
+                return { text: decoder.decode(buffer), encoding: preferredEncoding };
+            }
+            // 自動偵測：先嘗試嚴格模式 UTF-8，若出現無效位元組序列則自動回退至 Big5
+            try {
+                const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+                const text = utf8Decoder.decode(buffer);
+                return { text, encoding: 'UTF-8' };
+            } catch (e) {
+                const big5Decoder = new TextDecoder('big5');
+                const text = big5Decoder.decode(buffer);
+                return { text, encoding: 'Big5' };
+            }
+        }
+
+        async function handleFiles(fileList) {
+            const preferredEncoding = document.getElementById('default-encoding-select').value;
+            let loadedCount = 0;
+            let lastId = null;
+
+            for (const file of fileList) {
+                const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
+                if (ext !== '.csv' && ext !== '.txt') {
+                    showToast(`略過不支援的格式「${file.name}」（僅支援 .csv 與 .txt）`, 'warning');
+                    continue;
+                }
+
+                try {
+                    const buffer = await file.arrayBuffer();
+                    const { text, encoding } = decodeBufferWithDetection(buffer, preferredEncoding);
+                    const fileId = 'f_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
+
+                    const fileRecord = {
+                        id: fileId,
+                        name: file.name,
+                        ext: ext,
+                        size: formatFileSize(file.size),
+                        rawBuffer: buffer,
+                        encoding: encoding,
+                        rawText: text,
+                        csvHeaders: [],
+                        csvRows: [],
+                        selectedCols: new Set(),
+                        dismissedKeys: new Set() // 儲存使用者點擊「保留原文」的 token key
+                    };
+
+                    if (ext === '.csv') {
+                        parseCsvIntoRecord(fileRecord, text);
+                    }
+
+                    appState.files.push(fileRecord);
+                    lastId = fileId;
+                    loadedCount++;
+                } catch (err) {
+                    console.error(err);
+                    showToast(`讀取「${file.name}」時發生錯誤`, 'error');
+                }
+            }
+
+            if (loadedCount > 0) {
+                updateHomeFilesUI();
+                showToast(`已成功載入 ${loadedCount} 個檔案`, 'success');
+                if (lastId) openFileWorkspace(lastId);
+            }
+        }
+
+        function parseCsvIntoRecord(fileRecord, text) {
+            const parsed = Papa.parse(text, {
+                header: true,
+                skipEmptyLines: true
+            });
+            fileRecord.csvHeaders = parsed.meta.fields || [];
+            fileRecord.csvRows = parsed.data || [];
+
+            // 智慧預設勾選可能含個資或自由文本的欄位（若全部都不符合則預設全選）
+            const sensitiveKeywords = ['名', 'name', 'id', '身分', '證', '病歷', 'mrn', 'chart', '電話', 'phone', 'tel', '住址', '地址', 'addr', '生日', 'birth', 'dob', '主訴', '病程', '摘要', '紀錄', 'note', 'text', 'summary', '診斷', '備註'];
+            const matchedCols = fileRecord.csvHeaders.filter(h => {
+                const lower = h.toLowerCase();
+                return sensitiveKeywords.some(kw => lower.includes(kw));
+            });
+
+            if (matchedCols.length > 0) {
+                fileRecord.selectedCols = new Set(matchedCols);
+            } else {
+                fileRecord.selectedCols = new Set(fileRecord.csvHeaders);
+            }
+        }
+
+        function reloadActiveFileEncoding(newEncoding) {
+            const fileRecord = getActiveFile();
+            if (!fileRecord) return;
+            const { text, encoding } = decodeBufferWithDetection(fileRecord.rawBuffer, newEncoding);
+            fileRecord.encoding = encoding;
+            fileRecord.rawText = text;
+            fileRecord.dismissedKeys.clear();
+            if (fileRecord.ext === '.csv') {
+                parseCsvIntoRecord(fileRecord, text);
+                renderCsvColumnsSelector();
+            }
+            runDeidentification();
+            showToast(`已切換為 ${encoding} 編碼重新解析`, 'info');
+        }
+
+        function formatFileSize(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+        }
+
+        // =========================================================================
+        // 5. 首頁與多檔案導覽切換
+        // =========================================================================
+        function goHome() {
+            document.getElementById('workspace').classList.add('hidden');
+            document.getElementById('home-view').classList.remove('hidden');
+            updateHomeFilesUI();
+            refreshIcons();
+        }
+
+        function updateHomeFilesUI() {
+            const count = appState.files.length;
+            const homeBtn = document.getElementById('btn-go-home');
+            const navBadge = document.getElementById('nav-file-count');
+            const section = document.getElementById('loaded-files-section');
+            const grid = document.getElementById('loaded-files-grid');
+            const homeBadge = document.getElementById('home-files-badge');
+
+            navBadge.textContent = count;
+            homeBadge.textContent = `${count} 個檔案`;
+
+            if (count > 0) {
+                homeBtn.classList.remove('hidden');
+                section.classList.remove('hidden');
+            } else {
+                homeBtn.classList.add('hidden');
+                section.classList.add('hidden');
+                grid.innerHTML = '';
+                return;
+            }
+
+            grid.innerHTML = appState.files.map(f => {
+                const isCsv = f.ext === '.csv';
+                const detail = isCsv ? `${f.csvRows.length} 筆資料 • ${f.csvHeaders.length} 欄位` : `${f.rawText.length.toLocaleString()} 字元`;
+                return `
+                    <div class="bg-white rounded-2xl p-4 border border-slate-200 hover:border-teal-400 shadow-sm flex items-center justify-between gap-3 transition-all">
+                        <div onclick="openFileWorkspace('${f.id}')" class="flex items-center space-x-3 min-w-0 flex-grow cursor-pointer group">
+                            <div class="p-2.5 ${isCsv ? 'bg-emerald-50 text-emerald-700' : 'bg-teal-50 text-teal-700'} rounded-xl shrink-0">
+                                <i data-lucide="${isCsv ? 'table' : 'file-text'}" class="w-5 h-5"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <h4 class="text-sm font-bold text-slate-900 truncate group-hover:text-teal-700" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</h4>
+                                <p class="text-xs text-slate-500 mt-0.5">${f.size} • ${f.encoding} • ${detail}</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center space-x-1.5 shrink-0">
+                            <button onclick="openFileWorkspace('${f.id}')" class="px-3 py-1.5 bg-teal-50 hover:bg-teal-600 text-teal-700 hover:text-white text-xs font-medium rounded-xl transition-colors cursor-pointer">
+                                處理
+                            </button>
+                            <button onclick="removeFile('${f.id}')" title="移除檔案" class="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer">
+                                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            refreshIcons();
+        }
+
+        function removeFile(fileId) {
+            const idx = appState.files.findIndex(f => f.id === fileId);
+            if (idx === -1) return;
+            const removedName = appState.files[idx].name;
+            appState.files.splice(idx, 1);
+
+            if (appState.files.length === 0) {
+                appState.activeFileId = null;
+                goHome();
+            } else if (appState.activeFileId === fileId) {
+                openFileWorkspace(appState.files[0].id);
+            } else {
+                updateHomeFilesUI();
+                renderFileTabsBar();
+            }
+            showToast(`已移除「${removedName}」`, 'info');
+        }
+
+        function clearAllFiles() {
+            appState.files = [];
+            appState.activeFileId = null;
+            appState.globalPseudoMap.clear();
+            appState.pseudoCounters = {};
+            goHome();
+            showToast('已清空所有檔案與假名對照紀錄', 'info');
+        }
+
+        function getActiveFile() {
+            return appState.files.find(f => f.id === appState.activeFileId) || null;
+        }
+
+        function openFileWorkspace(fileId) {
+            const fileRecord = appState.files.find(f => f.id === fileId);
+            if (!fileRecord) return;
+
+            appState.activeFileId = fileId;
+            appState.csvPage = 1;
+
+            document.getElementById('home-view').classList.add('hidden');
+            document.getElementById('workspace').classList.remove('hidden');
+
+            // 更新檔案標頭資訊
+            document.getElementById('active-file-name').textContent = fileRecord.name;
+            document.getElementById('active-file-type-badge').textContent = fileRecord.ext.replace('.', '').toUpperCase();
+            document.getElementById('active-file-meta').textContent = `大小：${fileRecord.size}`;
+            document.getElementById('active-file-encoding').value = fileRecord.encoding;
+            document.getElementById('export-btn-label').textContent = `下載去識別 ${fileRecord.ext.toUpperCase()}`;
+
+            renderFileTabsBar();
+            updateHomeFilesUI();
+
+            if (fileRecord.ext === '.txt') {
+                document.getElementById('txt-viewer-container').classList.remove('hidden');
+                document.getElementById('csv-viewer-container').classList.add('hidden');
+            } else {
+                document.getElementById('txt-viewer-container').classList.add('hidden');
+                document.getElementById('csv-viewer-container').classList.remove('hidden');
+                renderCsvColumnsSelector();
+            }
+
+            runDeidentification();
+            refreshIcons();
+        }
+
+        function renderFileTabsBar() {
+            const bar = document.getElementById('file-tabs-bar');
+            bar.innerHTML = appState.files.map(f => {
+                const active = f.id === appState.activeFileId;
+                const cls = active
+                    ? 'bg-teal-600 text-white font-semibold shadow-sm'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium';
+                return `
+                    <div class="inline-flex items-center rounded-xl overflow-hidden shrink-0 ${cls} transition-colors">
+                        <button onclick="openFileWorkspace('${f.id}')" class="px-3 py-1.5 text-xs flex items-center space-x-1.5 max-w-[180px] cursor-pointer">
+                            <span class="truncate" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span>
+                        </button>
+                        ${appState.files.length > 1 ? `
+                            <button onclick="removeFile('${f.id}')" title="移除" class="pr-2 pl-1 py-1.5 opacity-75 hover:opacity-100 cursor-pointer">
+                                <i data-lucide="x" class="w-3 h-3"></i>
+                            </button>
+                        ` : ''}
+                    </div>
+                `;
+            }).join('');
+            refreshIcons();
+        }
+
+        // =========================================================================
+        // 6. 規則面板與模式控制
+        // =========================================================================
+        function renderRulesChecklist() {
+            const container = document.getElementById('rules-checklist');
+            container.innerHTML = RULE_DEFINITIONS.map(rule => `
+                <label class="flex items-center justify-between p-2 rounded-xl border border-slate-200/80 hover:bg-slate-50 cursor-pointer transition-colors">
+                    <div class="flex items-center space-x-2 min-w-0">
+                        <input type="checkbox" id="rule-cb-${rule.id}" ${rule.enabled ? 'checked' : ''} onchange="toggleRule('${rule.id}', this.checked)" class="rounded text-teal-600 focus:ring-teal-500">
+                        <span class="w-2 h-2 rounded-full ${rule.dotClass} shrink-0"></span>
+                        <span class="text-xs font-medium text-slate-700 truncate">${rule.label}</span>
+                    </div>
+                    <span id="rule-count-${rule.id}" class="text-[11px] font-mono bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-semibold">0</span>
+                </label>
+            `).join('');
+        }
+
+        function toggleRule(ruleId, checked) {
+            const r = RULE_DEFINITIONS.find(item => item.id === ruleId);
+            if (r) r.enabled = checked;
+            runDeidentification();
+        }
+
+        function toggleAllRules() {
+            const anyUnchecked = RULE_DEFINITIONS.some(r => !r.enabled);
+            RULE_DEFINITIONS.forEach(r => {
+                r.enabled = anyUnchecked;
+                const cb = document.getElementById(`rule-cb-${r.id}`);
+                if (cb) cb.checked = anyUnchecked;
+            });
+            runDeidentification();
+        }
+
+        function setDeidMode(mode) {
+            appState.mode = mode;
+            const redactBtn = document.getElementById('mode-redact-btn');
+            const pseudoBtn = document.getElementById('mode-pseudo-btn');
+            const redactOpts = document.getElementById('redact-options');
+            const pseudoOpts = document.getElementById('pseudo-options');
+            const exportMapBtn = document.getElementById('export-mapping-btn');
+
+            if (mode === 'redact') {
+                redactBtn.className = 'py-2 px-3 text-xs font-bold rounded-lg bg-white text-teal-700 shadow-sm transition-all cursor-pointer';
+                pseudoBtn.className = 'py-2 px-3 text-xs font-medium rounded-lg text-slate-600 hover:text-slate-900 transition-all cursor-pointer';
+                redactOpts.classList.remove('hidden');
+                pseudoOpts.classList.add('hidden');
+                exportMapBtn.classList.add('hidden');
+            } else {
+                pseudoBtn.className = 'py-2 px-3 text-xs font-bold rounded-lg bg-white text-indigo-700 shadow-sm transition-all cursor-pointer';
+                redactBtn.className = 'py-2 px-3 text-xs font-medium rounded-lg text-slate-600 hover:text-slate-900 transition-all cursor-pointer';
+                pseudoOpts.classList.remove('hidden');
+                redactOpts.classList.add('hidden');
+                exportMapBtn.classList.remove('hidden');
+            }
+            runDeidentification();
+        }
+
+        function randomizeDateShift() {
+            const randomDays = Math.floor(Math.random() * 730) - 365 || 45;
+            document.getElementById('date-shift-days').value = randomDays;
+            runDeidentification();
+        }
+
+        // =========================================================================
+        // 7. 台灣臨床文本規則式偵測引擎 (Taiwan Clinical De-ID Engine)
+        // =========================================================================
+        
+        // 驗證台灣身分證字號與新式/舊式居留證檢核碼
+        function isValidTaiwanId(idStr) {
+            const id = idStr.toUpperCase().trim();
+            if (!/^[A-Z][1289ABCD]\d{8}$/.test(id)) return false;
+
+            const letterMap = {
+                A:10, B:11, C:12, D:13, E:14, F:15, G:16, H:17, I:34, J:18,
+                K:19, L:20, M:21, N:22, O:35, P:23, Q:24, R:25, S:26, T:27,
+                U:28, V:29, W:32, X:30, Y:31, Z:33
+            };
+            const firstVal = letterMap[id[0]];
+            if (!firstVal) return false;
+
+            const n1 = Math.floor(firstVal / 10);
+            const n2 = firstVal % 10;
+
+            let secondVal;
+            if (/[0-9]/.test(id[1])) {
+                secondVal = parseInt(id[1], 10);
+            } else {
+                // 舊式居留證第二碼英文轉數字個位數
+                secondVal = letterMap[id[1]] % 10;
+            }
+
+            const weights = [1, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1];
+            const digits = [n1, n2, secondVal, ...id.slice(2).split('').map(Number)];
+            const sum = digits.reduce((acc, d, i) => acc + d * weights[i], 0);
+            return sum % 10 === 0;
+        }
+
+        // 日期平移運算（支援西元與民國年）
+        function shiftDateString(dateText, shiftDays) {
+            // 1. 民國年格式：民國 113 年 05 月 20 日 或 113/05/20 或 113.05.20
+            const rocMatch = dateText.match(/(?:民國\s*)?(\d{2,3})\s*[年\/\-\.]\s*(\d{1,2})\s*[月\/\-\.]\s*(\d{1,2})\s*日?/);
+            if (rocMatch && parseInt(rocMatch[1], 10) < 200) {
+                const rocYear = parseInt(rocMatch[1], 10);
+                const month = parseInt(rocMatch[2], 10) - 1;
+                const day = parseInt(rocMatch[3], 10);
+                const d = new Date(rocYear + 1911, month, day);
+                if (!isNaN(d.getTime())) {
+                    d.setDate(d.getDate() + shiftDays);
+                    const newRocY = d.getFullYear() - 1911;
+                    const newM = String(d.getMonth() + 1).padStart(2, '0');
+                    const newD = String(d.getDate()).padStart(2, '0');
+                    if (dateText.includes('年')) {
+                        return `${dateText.startsWith('民國') ? '民國' : ''}${newRocY}年${newM}月${newD}日`;
+                    }
+                    const sep = dateText.includes('/') ? '/' : (dateText.includes('.') ? '.' : '-');
+                    return `${newRocY}${sep}${newM}${sep}${newD}`;
+                }
+            }
+
+            // 2. 西元年格式：2024/05/20 或 2024-05-20 或 2024年05月20日
+            const adMatch = dateText.match(/(\d{4})\s*[年\/\-\.]\s*(\d{1,2})\s*[月\/\-\.]\s*(\d{1,2})\s*日?/);
+            if (adMatch) {
+                const year = parseInt(adMatch[1], 10);
+                const month = parseInt(adMatch[2], 10) - 1;
+                const day = parseInt(adMatch[3], 10);
+                const d = new Date(year, month, day);
+                if (!isNaN(d.getTime())) {
+                    d.setDate(d.getDate() + shiftDays);
+                    const newY = d.getFullYear();
+                    const newM = String(d.getMonth() + 1).padStart(2, '0');
+                    const newD = String(d.getDate()).padStart(2, '0');
+                    if (dateText.includes('年')) {
+                        return `${newY}年${newM}月${newD}日`;
+                    }
+                    const sep = dateText.includes('/') ? '/' : (dateText.includes('.') ? '.' : '-');
+                    return `${newY}${sep}${newM}${sep}${newD}`;
+                }
+            }
+            return dateText;
+        }
+
+        function getAllowlistSet() {
+            const raw = document.getElementById('custom-allowlist').value || '';
+            return new Set(
+                raw.split(/[,，\n\r]+/).map(s => s.trim().toLowerCase()).filter(Boolean)
+            );
+        }
+
+        function getCustomDenylist() {
+            const raw = document.getElementById('custom-denylist').value || '';
+            return raw.split(/[,，\n\r]+/).map(s => s.trim()).filter(Boolean);
+        }
+
+        // 對單段文字進行規則掃描並回傳無重疊的 Span 陣列
+        function detectPhiSpans(text) {
+            if (!text) return [];
+            const enabledMap = {};
+            RULE_DEFINITIONS.forEach(r => enabledMap[r.id] = r.enabled);
+            const allowlist = getAllowlistSet();
+            const candidates = [];
+
+            const addCandidate = (start, end, category, matchedText, priority = 1) => {
+                const clean = matchedText.trim();
+                if (!clean) return;
+                if (allowlist.has(clean.toLowerCase())) return;
+                candidates.push({ start, end, category, text: matchedText, priority });
+            };
+
+            // 0. 自訂敏感詞庫 (最高優先權)
+            const customWords = getCustomDenylist();
+            customWords.forEach(word => {
+                const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const rx = new RegExp(escaped, 'g');
+                let m;
+                while ((m = rx.exec(text)) !== null) {
+                    addCandidate(m.index, m.index + m[0].length, 'NAME', m[0], 10);
+                }
+            });
+
+            // 1. 台灣身分證字號 / 居留證號
+            if (enabledMap['TW_ID']) {
+                const idRx = /\b[A-Za-z][1289ABCDabcd]\d{8}\b/g;
+                let m;
+                while ((m = idRx.exec(text)) !== null) {
+                    // 若符合台灣身分證檢核碼則賦予高優先權，否則若前面有「身分證/ID」關鍵字也予以捕捉
+                    const prefixContext = text.slice(Math.max(0, m.index - 12), m.index);
+                    if (isValidTaiwanId(m[0]) || /(?:身分證|身份證|居留證|ID|證號)/i.test(prefixContext)) {
+                        addCandidate(m.index, m.index + m[0].length, 'TW_ID', m[0], 9);
+                    }
+                }
+            }
+
+            // 2. 病歷號 / 住院號 / 健保卡號 (上下文關鍵字 + 編號)
+            if (enabledMap['MRN']) {
+                const mrnRx = /(?:病歷號|病歷號碼|住院號|健保卡號|Chart\s*No\.?|MRN|Patient\s*ID)\s*[:：#]?\s*([A-Za-z0-9\-]{5,15})/gi;
+                let m;
+                while ((m = mrnRx.exec(text)) !== null) {
+                    const numPart = m[1];
+                    const numStart = m.index + m[0].lastIndexOf(numPart);
+                    addCandidate(numStart, numStart + numPart.length, 'MRN', numPart, 8);
+                }
+            }
+
+            // 3. 台灣地址 (縣市 + 鄉鎮市區 + 路街段巷弄號)
+            if (enabledMap['ADDRESS']) {
+                const addrRx = /(?:台|臺)(?:北|中|南|東)市|(?:新北|桃園|高雄|基隆|新竹|嘉義)[市縣]|(?:苗栗|彰化|南投|雲林|屏東|宜蘭|花蓮|澎湖|金門|連江)縣/g;
+                const fullAddrRx = /((?:(?:台|臺)(?:北|中|南|東)市|(?:新北|桃園|高雄|基隆|新竹|嘉義)[市縣]|(?:苗栗|彰化|南投|雲林|屏東|宜蘭|花蓮|澎湖|金門|連江)縣)?[\u4e00-\u9fa5]{1,4}[鄉鎮市區][\u4e00-\u9fa50-9]{1,8}[路街道段](?:[\u4e00-\u9fa50-9巷弄號之\-F樓室]+))/g;
+                let m;
+                while ((m = fullAddrRx.exec(text)) !== null) {
+                    if (m[0].length >= 6) {
+                        addCandidate(m.index, m.index + m[0].length, 'ADDRESS', m[0], 7);
+                    }
+                }
+            }
+
+            // 4. Email 與網址
+            if (enabledMap['EMAIL_ID']) {
+                const emailRx = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
+                let m;
+                while ((m = emailRx.exec(text)) !== null) {
+                    addCandidate(m.index, m.index + m[0].length, 'EMAIL_ID', m[0], 7);
+                }
+            }
+
+            // 5. 台灣手機與市話號碼
+            if (enabledMap['PHONE']) {
+                // 手機：09XX-XXX-XXX 或 09XXXXXXXX 或 +886-9XX...
+                const mobileRx = /(?:\+886[\-\s]?9\d{2}|09\d{2})[\-\s]?\d{3}[\-\s]?\d{3}\b/g;
+                let m;
+                while ((m = mobileRx.exec(text)) !== null) {
+                    addCandidate(m.index, m.index + m[0].length, 'PHONE', m[0], 6);
+                }
+                // 市話：(02)2345-6789 或 02-23456789 或 037-123456
+                const landlineRx = /(?:\(0\d{1,2}\)|0\d{1,2}[\-\s])\d{3,4}[\-\s]?\d{4}(?:轉\d+|#\d+)?/g;
+                while ((m = landlineRx.exec(text)) !== null) {
+                    addCandidate(m.index, m.index + m[0].length, 'PHONE', m[0], 6);
+                }
+            }
+
+            // 6. 日期與生日 (西元 YYYY/MM/DD、YYYY-MM-DD、YYYY年MM月DD日 與 民國年)
+            if (enabledMap['DATE']) {
+                // 西元年月日
+                const adDateRx = /\b(?:19|20)\d{2}\s*[年\/\-\.]\s*(?:0?[1-9]|1[0-2])\s*[月\/\-\.]\s*(?:0?[1-9]|[12]\d|3[01])\s*日?/g;
+                let m;
+                while ((m = adDateRx.exec(text)) !== null) {
+                    addCandidate(m.index, m.index + m[0].length, 'DATE', m[0], 5);
+                }
+                // 民國年月日 (例如 113年5月20日, 民國85年03月12日, 112/08/15)
+                const rocDateRx = /(?:民國\s*)?(?:[1-9]\d|1[0-4]\d)\s*[年\/\-\.]\s*(?:0?[1-9]|1[0-2])\s*[月\/\-\.]\s*(?:0?[1-9]|[12]\d|3[01])\s*日?/g;
+                while ((m = rocDateRx.exec(text)) !== null) {
+                    addCandidate(m.index, m.index + m[0].length, 'DATE', m[0], 5);
+                }
+            }
+
+            // 7. 中文姓名 (結合臨床稱謂上下文 + 台灣常見姓氏庫)
+            if (enabledMap['NAME']) {
+                // 7a. 前綴稱謂觸發：病患/個案/患者/家屬/聯絡人/姓名 + 姓氏 + 1~2字
+                const prefixNameRx = new RegExp(`(?:病患|患者|個案|家屬|聯絡人|緊急聯絡人|父親|母親|配偶|姓名)\\s*[:：]?\\s*([${TW_SURNAMES}][\\u4e00-\\u9fa5]{1,2})`, 'g');
+                let m;
+                while ((m = prefixNameRx.exec(text)) !== null) {
+                    const namePart = m[1];
+                    const nameStart = m.index + m[0].lastIndexOf(namePart);
+                    addCandidate(nameStart, nameStart + namePart.length, 'NAME', namePart, 6);
+                }
+
+                // 7b. 後綴稱謂觸發：姓氏 + 1~2字 + 醫師/護理師/先生/小姐/女士/主任/教授/院長
+                const suffixNameRx = new RegExp(`([${TW_SURNAMES}][\\u4e00-\\u9fa5]{1,2})(?=\\s*(?:主治醫師|住院醫師|總醫師|實習醫師|醫師|護理師|護士|藥師|治療師|社工師|主任|教授|院長|先生|小姐|女士))`, 'g');
+                while ((m = suffixNameRx.exec(text)) !== null) {
+                    // 排除常見非人名雙字詞
+                    const stopWords = ['目前', '今日', '昨日', '明日', '當時', '同時', '平時', '定期', '主治', '住院', '值班', '門診', '急診', '會診'];
+                    if (!stopWords.includes(m[1])) {
+                        addCandidate(m.index, m.index + m[1].length, 'NAME', m[1], 5);
+                    }
+                }
+            }
+
+            // 解決區間重疊：優先權高者優先，其次較長匹配優先，最後起始位置較早者優先
+            candidates.sort((a, b) => {
+                if (b.priority !== a.priority) return b.priority - a.priority;
+                const lenDiff = (b.end - b.start) - (a.end - a.start);
+                if (lenDiff !== 0) return lenDiff;
+                return a.start - b.start;
+            });
+
+            const accepted = [];
+            for (const cand of candidates) {
+                const overlaps = accepted.some(acc => !(cand.end <= acc.start || cand.start >= acc.end));
+                if (!overlaps) {
+                    accepted.push(cand);
+                }
+            }
+
+            accepted.sort((a, b) => a.start - b.start);
+            return accepted;
+        }
+
+        // 取得單一敏感實體的替換字串
+        function getReplacementText(span, fileId) {
+            const rule = RULE_DEFINITIONS.find(r => r.id === span.category);
+            const isDateShift = document.getElementById('date-shift-toggle').checked;
+            const shiftDays = parseInt(document.getElementById('date-shift-days').value, 10) || 0;
+
+            // 若為日期且開啟日期平移
+            if (span.category === 'DATE' && isDateShift) {
+                return shiftDateString(span.text, shiftDays);
+            }
+
+            if (appState.mode === 'redact') {
+                const style = document.getElementById('mask-style-select').value;
+                if (style === 'stars') return '********';
+                if (style === 'char') return '*'.repeat(Math.max(2, span.text.length));
+                return rule ? rule.tag : '[REDACTED]';
+            } else {
+                // 假名化模式
+                const crossFile = document.getElementById('cross-file-pseudo').checked;
+                const scopePrefix = crossFile ? 'GLOBAL' : fileId;
+                const mapKey = `${scopePrefix}::${span.category}::${span.text.trim()}`;
+
+                if (!appState.globalPseudoMap.has(mapKey)) {
+                    const prefix = rule ? rule.prefix : 'ENTITY';
+                    appState.pseudoCounters[prefix] = (appState.pseudoCounters[prefix] || 0) + 1;
+                    const code = `${prefix}_${String(appState.pseudoCounters[prefix]).padStart(3, '0')}`;
+                    appState.globalPseudoMap.set(mapKey, {
+                        pseudonym: code,
+                        category: rule ? rule.label : span.category,
+                        original: span.text.trim()
+                    });
+                }
+                return appState.globalPseudoMap.get(mapKey).pseudonym;
+            }
+        }
+
+        // =========================================================================
+        // 8. 執行去識別化並更新 UI
+        // =========================================================================
+        function runDeidentification() {
+            const fileRecord = getActiveFile();
+            if (!fileRecord) return;
+
+            // 更新日期平移顯示徽章
+            const isDateShift = document.getElementById('date-shift-toggle').checked;
+            const shiftDays = parseInt(document.getElementById('date-shift-days').value, 10) || 0;
+            const shiftBadge = document.getElementById('date-shift-badge');
+            shiftBadge.textContent = isDateShift ? `${shiftDays >= 0 ? '+' : ''}${shiftDays} 天` : '停用';
+            shiftBadge.className = isDateShift
+                ? 'text-[11px] font-mono bg-teal-100 text-teal-800 px-1.5 py-0.5 rounded font-bold'
+                : 'text-[11px] font-mono bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded';
+
+            // 若未勾選跨檔案一致性，每次重新掃描前清空當前檔案對應的暫存計數
+            if (!document.getElementById('cross-file-pseudo').checked) {
+                appState.globalPseudoMap.clear();
+                appState.pseudoCounters = {};
+            }
+
+            // 重設統計計數器
+            const hitsByRule = {};
+            RULE_DEFINITIONS.forEach(r => hitsByRule[r.id] = 0);
+            let totalDetected = 0;
+            let totalRedacted = 0;
+            let totalDismissed = 0;
+
+            if (fileRecord.ext === '.txt') {
+                const text = fileRecord.rawText;
+                const spans = detectPhiSpans(text);
+
+                let origHtml = '';
+                let resultText = '';
+                let cursor = 0;
+
+                spans.forEach((span, idx) => {
+                    // 加入前面未標記的純文字
+                    const plainBefore = text.slice(cursor, span.start);
+                    origHtml += escapeHtml(plainBefore);
+                    resultText += plainBefore;
+
+                    const tokenKey = `${span.start}_${span.end}_${span.text}`;
+                    const isDismissed = fileRecord.dismissedKeys.has(tokenKey);
+                    const rule = RULE_DEFINITIONS.find(r => r.id === span.category);
+
+                    hitsByRule[span.category] = (hitsByRule[span.category] || 0) + 1;
+                    totalDetected++;
+
+                    if (isDismissed) {
+                        totalDismissed++;
+                        origHtml += `<span onclick="toggleTokenDismiss('${escapeJs(tokenKey)}')" title="目前為【保留原文】，點擊恢復去識別" class="phi-token phi-dismissed">${escapeHtml(span.text)}</span>`;
+                        resultText += span.text;
+                    } else {
+                        totalRedacted++;
+                        const replacement = getReplacementText(span, fileRecord.id);
+                        const badgeCls = rule ? rule.badgeClass : 'bg-slate-200 text-slate-800';
+                        origHtml += `<span onclick="toggleTokenDismiss('${escapeJs(tokenKey)}')" title="類別：${rule ? rule.label : span.category} → 替換為：${escapeHtml(replacement)}（點擊保留原文）" class="phi-token ${badgeCls}">${escapeHtml(span.text)}</span>`;
+                        resultText += replacement;
+                    }
+
+                    cursor = span.end;
+                });
+
+                const tail = text.slice(cursor);
+                origHtml += escapeHtml(tail);
+                resultText += tail;
+
+                fileRecord.deidentifiedText = resultText;
+                document.getElementById('txt-original-pane').innerHTML = origHtml || '<span class="text-slate-400">（檔案內容為空）</span>';
+                document.getElementById('txt-result-pane').textContent = resultText;
+
+            } else if (fileRecord.ext === '.csv') {
+                // 對 CSV 每一列與已勾選欄位執行去識別化
+                fileRecord.processedCsvRows = fileRecord.csvRows.map((row, rIdx) => {
+                    const newRow = { ...row };
+                    let rowHasPhi = false;
+                    const cellDetails = {};
+
+                    fileRecord.csvHeaders.forEach(col => {
+                        const cellVal = String(row[col] ?? '');
+                        if (!fileRecord.selectedCols.has(col) || !cellVal) {
+                            cellDetails[col] = { original: cellVal, processed: cellVal, changed: false, spans: [] };
+                            return;
+                        }
+
+                        const spans = detectPhiSpans(cellVal);
+                        if (spans.length === 0) {
+                            cellDetails[col] = { original: cellVal, processed: cellVal, changed: false, spans: [] };
+                            return;
+                        }
+
+                        rowHasPhi = true;
+                        let out = '';
+                        let cursor = 0;
+
+                        spans.forEach(span => {
+                            out += cellVal.slice(cursor, span.start);
+                            hitsByRule[span.category] = (hitsByRule[span.category] || 0) + 1;
+                            totalDetected++;
+                            totalRedacted++;
+
+                            const replacement = getReplacementText(span, fileRecord.id);
+                            out += replacement;
+                            cursor = span.end;
+                        });
+                        out += cellVal.slice(cursor);
+
+                        newRow[col] = out;
+                        cellDetails[col] = { original: cellVal, processed: out, changed: true, spans };
+                    });
+
+                    return {
+                        _rowIndex: rIdx,
+                        _hasPhi: rowHasPhi,
+                        _details: cellDetails,
+                        cleanRow: newRow
+                    };
+                });
+
+                renderCsvPreviewTable();
+            }
+
+            // 更新左側規則命中徽章與頂部 KPI 統計
+            RULE_DEFINITIONS.forEach(r => {
+                const el = document.getElementById(`rule-count-${r.id}`);
+                if (el) el.textContent = hitsByRule[r.id] || 0;
+            });
+
+            document.getElementById('stat-total-phi').textContent = totalDetected.toLocaleString();
+            document.getElementById('stat-redacted-phi').textContent = totalRedacted.toLocaleString();
+            document.getElementById('stat-dismissed-phi').textContent = totalDismissed.toLocaleString();
+            document.getElementById('stat-unique-entities').textContent = appState.globalPseudoMap.size.toLocaleString();
+        }
+
+        // TXT 點擊高亮詞切換「保留原文 / 去識別」
+        function toggleTokenDismiss(tokenKey) {
+            const fileRecord = getActiveFile();
+            if (!fileRecord) return;
+            if (fileRecord.dismissedKeys.has(tokenKey)) {
+                fileRecord.dismissedKeys.delete(tokenKey);
+            } else {
+                fileRecord.dismissedKeys.add(tokenKey);
+            }
+            runDeidentification();
+        }
+
+        function resetDismissedTokens() {
+            const fileRecord = getActiveFile();
+            if (!fileRecord) return;
+            fileRecord.dismissedKeys.clear();
+            runDeidentification();
+            showToast('已重設所有人工保留標記', 'info');
+        }
+
+        function copyDeidentifiedText() {
+            const fileRecord = getActiveFile();
+            if (!fileRecord || !fileRecord.deidentifiedText) return;
+            const textarea = document.createElement('textarea');
+            textarea.value = fileRecord.deidentifiedText;
+            document.body.appendChild(textarea);
+            textarea.select();
+            document.execCommand('copy');
+            document.body.removeChild(textarea);
+            showToast('已複製去識別化後的病歷文本至剪貼簿', 'success');
+        }
+
+        // =========================================================================
+        // 9. CSV 欄位選擇與雙欄對照表格渲染
+        // =========================================================================
+        function renderCsvColumnsSelector() {
+            const fileRecord = getActiveFile();
+            if (!fileRecord) return;
+            const container = document.getElementById('csv-columns-selector');
+
+            container.innerHTML = fileRecord.csvHeaders.map(col => {
+                const selected = fileRecord.selectedCols.has(col);
+                const cls = selected
+                    ? 'bg-teal-600 text-white border-teal-600 font-semibold shadow-2xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-300 hover:bg-slate-100';
+                return `
+                    <button onclick="toggleCsvColumn('${escapeJs(col)}')" class="px-2.5 py-1 rounded-lg border text-xs transition-all cursor-pointer inline-flex items-center space-x-1 ${cls}">
+                        <span>${selected ? '✓' : '+'}</span>
+                        <span>${escapeHtml(col)}</span>
+                    </button>
+                `;
+            }).join('');
+        }
+
+        function toggleCsvColumn(col) {
+            const fileRecord = getActiveFile();
+            if (!fileRecord) return;
+            if (fileRecord.selectedCols.has(col)) {
+                fileRecord.selectedCols.delete(col);
+            } else {
+                fileRecord.selectedCols.add(col);
+            }
+            renderCsvColumnsSelector();
+            runDeidentification();
+        }
+
+        function selectAllCsvColumns(selectAll) {
+            const fileRecord = getActiveFile();
+            if (!fileRecord) return;
+            if (selectAll) {
+                fileRecord.selectedCols = new Set(fileRecord.csvHeaders);
+            } else {
+                fileRecord.selectedCols.clear();
+            }
+            renderCsvColumnsSelector();
+            runDeidentification();
+        }
+
+        function renderCsvPreviewTable() {
+            const fileRecord = getActiveFile();
+            if (!fileRecord || !fileRecord.processedCsvRows) return;
+
+            const searchKw = (document.getElementById('csv-search-input').value || '').trim().toLowerCase();
+            const onlyModified = document.getElementById('csv-only-modified').checked;
+
+            let filtered = fileRecord.processedCsvRows.filter(item => {
+                if (onlyModified && !item._hasPhi) return false;
+                if (searchKw) {
+                    const match = fileRecord.csvHeaders.some(col => {
+                        const d = item._details[col];
+                        return d.original.toLowerCase().includes(searchKw) || d.processed.toLowerCase().includes(searchKw);
+                    });
+                    if (!match) return false;
+                }
+                return true;
+            });
+
+            const total = filtered.length;
+            const totalPages = Math.max(1, Math.ceil(total / appState.csvPageSize));
+            if (appState.csvPage > totalPages) appState.csvPage = totalPages;
+
+            const startIdx = (appState.csvPage - 1) * appState.csvPageSize;
+            const endIdx = Math.min(startIdx + appState.csvPageSize, total);
+            const pageSlice = filtered.slice(startIdx, endIdx);
+
+            // 表頭
+            const thead = document.getElementById('csv-table-head');
+            thead.innerHTML = `<tr>
+                <th class="px-3 py-2.5 text-left font-bold text-slate-600 w-12">#</th>
+                ${fileRecord.csvHeaders.map(col => {
+                    const isTarget = fileRecord.selectedCols.has(col);
+                    return `<th class="px-3 py-2.5 text-left font-bold ${isTarget ? 'text-teal-800 bg-teal-50/70' : 'text-slate-600'} whitespace-nowrap">
+                        ${escapeHtml(col)} ${isTarget ? '<span class="text-[10px] bg-teal-600 text-white px-1 py-0.2 rounded ml-1">去識別</span>' : ''}
+                    </th>`;
+                }).join('')}
+            </tr>`;
+
+            // 表身（若該儲存格有去識別變更，顯示上下對照：上方刪除線原文 vs 下方綠色去識別結果）
+            const tbody = document.getElementById('csv-table-body');
+            if (pageSlice.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="${fileRecord.csvHeaders.length + 1}" class="py-10 text-center text-slate-400">無符合篩選條件的資料列</td></tr>`;
+            } else {
+                tbody.innerHTML = pageSlice.map(item => `
+                    <tr class="hover:bg-slate-50/80">
+                        <td class="px-3 py-2.5 text-slate-400 font-mono align-top">${item._rowIndex + 1}</td>
+                        ${fileRecord.csvHeaders.map(col => {
+                            const detail = item._details[col];
+                            if (!detail.changed) {
+                                return `<td class="px-3 py-2.5 text-slate-700 align-top max-w-xs break-words">${escapeHtml(detail.original)}</td>`;
+                            }
+                            return `<td class="px-3 py-2.5 align-top max-w-sm break-words bg-amber-50/30">
+                                <div class="text-[11px] text-rose-600 line-through opacity-80 mb-0.5">${escapeHtml(detail.original)}</div>
+                                <div class="text-xs font-semibold text-teal-800 bg-teal-50 px-1.5 py-0.5 rounded border border-teal-200/70 inline-block">${escapeHtml(detail.processed)}</div>
+                            </td>`;
+                        }).join('')}
+                    </tr>
+                `).join('');
+            }
+
+            document.getElementById('csv-table-info').textContent = total === 0
+                ? '共 0 筆資料'
+                : `顯示第 ${startIdx + 1} - ${endIdx} 筆，共 ${total} 筆`;
+
+            document.getElementById('csv-pagination').innerHTML = `
+                <button onclick="changeCsvPage(${appState.csvPage - 1})" ${appState.csvPage <= 1 ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg border border-slate-300 bg-white disabled:opacity-40 cursor-pointer">上一頁</button>
+                <span>${appState.csvPage} / ${totalPages}</span>
+                <button onclick="changeCsvPage(${appState.csvPage + 1})" ${appState.csvPage >= totalPages ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg border border-slate-300 bg-white disabled:opacity-40 cursor-pointer">下一頁</button>
+            `;
+        }
+
+        function changeCsvPage(newPage) {
+            appState.csvPage = newPage;
+            renderCsvPreviewTable();
+        }
+
+        // =========================================================================
+        // 10. 匯出去識別檔案與假名化對照表
+        // =========================================================================
+        function exportDeidentifiedFile() {
+            const fileRecord = getActiveFile();
+            if (!fileRecord) return;
+
+            const baseName = fileRecord.name.replace(/\.[^/.]+$/, '');
+            const suffix = appState.mode === 'redact' ? '_deid' : '_pseudo';
+
+            if (fileRecord.ext === '.txt') {
+                const content = fileRecord.deidentifiedText ?? '';
+                triggerDownload(content, `${baseName}${suffix}.txt`, 'text/plain;charset=utf-8;');
+                showToast(`已匯出「${baseName}${suffix}.txt」`, 'success');
+            } else if (fileRecord.ext === '.csv') {
+                const rows = (fileRecord.processedCsvRows || []).map(r => r.cleanRow);
+                const csvStr = Papa.unparse(rows, { columns: fileRecord.csvHeaders });
+                // 加上 UTF-8 BOM 確保 Excel 開啟繁體中文不亂碼
+                triggerDownload('\uFEFF' + csvStr, `${baseName}${suffix}.csv`, 'text/csv;charset=utf-8;');
+                showToast(`已匯出「${baseName}${suffix}.csv」`, 'success');
+            }
+        }
+
+        function openMappingModal() {
+            const tbody = document.getElementById('mapping-table-body');
+            const entries = Array.from(appState.globalPseudoMap.values());
+
+            if (entries.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="3" class="py-8 text-center text-slate-400">目前尚未產生任何假名化代號紀錄</td></tr>`;
+            } else {
+                tbody.innerHTML = entries.map(item => `
+                    <tr>
+                        <td class="px-3 py-2 font-mono font-bold text-indigo-700">${escapeHtml(item.pseudonym)}</td>
+                        <td class="px-3 py-2 text-slate-600">${escapeHtml(item.category)}</td>
+                        <td class="px-3 py-2 text-slate-900 font-medium">${escapeHtml(item.original)}</td>
+                    </tr>
+                `).join('');
+            }
+
+            document.getElementById('mapping-modal').classList.remove('hidden');
+            refreshIcons();
+        }
+
+        function closeMappingModal() {
+            document.getElementById('mapping-modal').classList.add('hidden');
+        }
+
+        function downloadMappingJSON() {
+            const entries = Array.from(appState.globalPseudoMap.values());
+            const payload = {
+                generated_at: new Date().toISOString(),
+                tool: "Chart-Scrub TW (Local Offline De-identification)",
+                warning: "CONFIDENTIAL: Re-identification mapping table. Store securely and separately from de-identified clinical data.",
+                total_entities: entries.length,
+                mappings: entries
+            };
+            triggerDownload(JSON.stringify(payload, null, 2), 'mapping_table.json', 'application/json;charset=utf-8;');
+            showToast('已下載假名化對照表 mapping_table.json', 'success');
+        }
+
+        function triggerDownload(content, filename, mimeType) {
+            const blob = new Blob([content], { type: mimeType });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        // =========================================================================
+        // 11. 字串安全性跳脫工具
+        // =========================================================================
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        function escapeJs(str) {
+            return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        }
+    </script>
+</body>
+</html>
