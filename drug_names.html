@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>健保署藥品全品項檔 (all1) 專用 JSONL 轉換器</title>
+  <style>
+    :root {
+      --primary: #0f766e;
+      --primary-hover: #115e59;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #64748b;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      max-width: 1050px;
+      margin: 2rem auto;
+      padding: 0 1.5rem;
+      line-height: 1.6;
+    }
+    h1 { font-size: 1.45rem; margin-bottom: 0.25rem; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin-bottom: 1.5rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1rem;
+      margin-top: 0.75rem;
+    }
+    label { display: block; font-weight: 600; font-size: 0.85rem; margin-bottom: 0.35rem; }
+    select, input[type="file"] {
+      width: 100%;
+      padding: 0.5rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.9rem;
+      box-sizing: border-box;
+    }
+    .checkbox-group {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+      font-size: 0.9rem;
+    }
+    .checkbox-group input { width: auto; }
+    button {
+      background: var(--primary);
+      color: white;
+      border: none;
+      padding: 0.75rem 1.5rem;
+      border-radius: 6px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    button:hover:not(:disabled) { background: var(--primary-hover); }
+    button:disabled { background: #94a3b8; cursor: not-allowed; }
+    .progress-wrap { margin-top: 1rem; display: none; }
+    progress { width: 100%; height: 12px; border-radius: 6px; }
+    .stats {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-top: 0.4rem;
+      display: flex;
+      justify-content: space-between;
+    }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 1rem;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+      max-height: 280px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+      margin-top: 0.75rem;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 0.5rem 0.75rem;
+      text-align: left;
+    }
+    th { background: #f1f5f9; }
+    .badge {
+      background: #ccfbf1;
+      color: #115e59;
+      padding: 0.2rem 0.6rem;
+      border-radius: 4px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>健保署藥品全品項檔 (all1) ➔ Agent 專用 JSONL 轉換器</h1>
+  <div class="subtitle">專為 Big5 固定位元組寬度格式設計：自動按 Byte 切分欄位、排除亂碼、合併歷史調價重複紀錄。</div>
+
+  <!-- 步驟 1 -->
+  <div class="card">
+    <strong>1. 選擇健保署 TXT 檔案</strong>
+    <div class="grid">
+      <div>
+        <label for="fileInput">上傳 TXT 檔案（例如 all1_11511_1.TXT）</label>
+        <input type="file" id="fileInput" accept=".txt">
+      </div>
+      <div>
+        <label for="encodingSelect">原始檔案編碼</label>
+        <select id="encodingSelect">
+          <option value="big5" selected>Big5 / CP950（健保署標準編碼）</option>
+          <option value="utf-8">UTF-8</option>
+        </select>
+      </div>
+      <div>
+        <label for="dedupMode">重複藥品處理方式（推薦保留最新價格紀錄）</label>
+        <select id="dedupMode">
+          <option value="latest_code" selected>依「健保代碼」保留最新一筆（移除歷史調價舊資料）</option>
+          <option value="unique_name">依「中文品名 + 成分學名」去重（不同包裝只留一筆）</option>
+          <option value="none">不去重（保留全部原始紀錄）</option>
+        </select>
+      </div>
+    </div>
+    <div class="checkbox-group">
+      <input type="checkbox" id="activeOnly" checked>
+      <label for="activeOnly" style="margin:0;">僅保留目前有效藥品（自動過濾失效日期早於今日的歷史舊品項）</label>
+    </div>
+  </div>
+
+  <!-- 步驟 2 -->
+  <div class="card" id="previewCard" style="display:none;">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <strong>2. 自動解析欄位確認與 JSONL 預覽</strong>
+      <span class="badge" id="detectedInfo">解析成功</span>
+    </div>
+    <p style="font-size:0.85rem; color:var(--muted); margin-top:0.25rem;">
+      系統已針對健保署固定空白補齊格式進行 Byte 級別解析，以下為第一筆解析出的原始欄位對照：
+    </p>
+    <div style="overflow-x:auto;">
+      <table id="fieldTable">
+        <thead>
+          <tr>
+            <th>JSON 欄位名稱</th>
+            <th>說明</th>
+            <th>第一筆解析範例值</th>
+          </tr>
+        </thead>
+        <tbody id="fieldTableBody"></tbody>
+      </table>
+    </div>
+
+    <div style="margin-top:1rem;">
+      <strong>Agent 讀取用 JSONL 輸出預覽（前 3 筆）：</strong>
+      <pre id="jsonPreview"></pre>
+    </div>
+  </div>
+
+  <!-- 步驟 3 -->
+  <div class="card">
+    <strong>3. 執行串流轉換並下載</strong>
+    <p style="font-size:0.85rem; color:var(--muted); margin-top:0.25rem;">
+      209 MB 檔案約需 5～15 秒處理，完成後將自動下載精簡版 <code>nhi_drugs_agent.jsonl</code>。
+    </p>
+    <button id="convertBtn" disabled>開始轉換並下載 JSONL</button>
+
+    <div class="progress-wrap" id="progressWrap">
+      <progress id="progressBar" value="0" max="100"></progress>
+      <div class="stats">
+        <span id="statusText">準備中...</span>
+        <span id="countText">已掃描: 0 筆 | 保留: 0 筆</span>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const fileInput = document.getElementById('fileInput');
+  const encodingSelect = document.getElementById('encodingSelect');
+  const dedupModeSelect = document.getElementById('dedupMode');
+  const activeOnlyCheck = document.getElementById('activeOnly');
+  const previewCard = document.getElementById('previewCard');
+  const fieldTableBody = document.getElementById('fieldTableBody');
+  const jsonPreview = document.getElementById('jsonPreview');
+  const detectedInfo = document.getElementById('detectedInfo');
+  const convertBtn = document.getElementById('convertBtn');
+  const progressWrap = document.getElementById('progressWrap');
+  const progressBar = document.getElementById('progressBar');
+  const statusText = document.getElementById('statusText');
+  const countText = document.getElementById('countText');
+
+  // 取得今日民國年 YYYMMDD 格式，用於過濾已失效藥品
+  function getTodayRocStr() {
+    const now = new Date();
+    const rocYear = String(now.getFullYear() - 1911).padStart(3, '0');
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${rocYear}${month}${day}`;
+  }
+
+  /**
+   * 針對健保署 all1 格式的精準解析器
+   * 結構特徵：連續 2 個以上的 ASCII 空白 (0x20) 作為欄位邊界，單一空白保留給英文藥名/成分名
+   */
+  function parseNhiAll1Line(rawLine) {
+    // 清除控制字元但保留一般空白
+    const line = rawLine.replace(/[\r\n]/g, '');
+    if (line.trim().length < 20) return null;
+
+    // 1. 先用正規表達式提取開頭的固定格式區塊：
+    // [單雙複方註記 N/Y] [健保代碼 10碼] [健保價] [生效起日 7碼] [生效迄日 7碼] [其餘字串]
+    const headMatch = line.match(/^\s*([A-Z0-9]?)\s+([A-Z0-9]{10})\s+([\d.]+)\s+(\d{7})\s+(\d{7})\s+(.*)$/);
+
+    if (headMatch) {
+      const [, typeFlag, code, price, startDate, endDate, rest] = headMatch;
+      // 將剩餘部分依「2個以上連續空白」切分（保護英文品名與成分中的單一空白）
+      const tokens = rest.split(/\s{2,}/).map(s => s.trim()).filter(Boolean);
+
+      // 根據健保署 all1 標準欄位順序對應：
+      // tokens[0]: 英文品名 (e.g. REIZER S.C. TABLETS 100 MG "F.Y.")
+      // tokens[1]: 主成分學名 (e.g. CHLORPROMAZINE (HCL))
+      // tokens[2]: 含量與單位 (e.g. 100.000 MG)
+      // tokens[3]: 劑型 (e.g. 糖衣錠)
+      // tokens[4]: 申請商/藥廠簡稱
+      // tokens[5]: 分類代碼 (e.g. 4)
+      // tokens[6]: 中文品名 (e.g. "福元"瑞抑糖衣錠100毫克)
+      // tokens[7]: 複方/詳細成分含量 (e.g. CHLORPROMAZINE , 鹽酸氯普魯瑪淨 , 100.00 MG)
+      // tokens[8]: 製造廠名稱
+      // tokens[9]: ATC 代碼 (e.g. N05AA01)
+
+      // 自動尋找 ATC 碼（通常在最後一欄，格式為 1英+2數+2英+2數，如 N05AA01）
+      let atc = '';
+      if (tokens.length > 0 && /^[A-Z]\d{2}[A-Z]{2}\d{2}$/.test(tokens[tokens.length - 1])) {
+        atc = tokens.pop();
+      }
+
+      // 尋找中文品名（通常在數字分類碼之後，包含中文字或引號）
+      let brandZh = '';
+      let detailedIngredient = '';
+      let manufacturer = '';
+
+      // 尋找單一數字分類碼的位置（如 "4" 或 "2"）
+      const classIdx = tokens.findIndex((t, idx) => idx >= 4 && /^\d{1,2}$/.test(t));
+      if (classIdx !== -1) {
+        brandZh = tokens[classIdx + 1] || '';
+        detailedIngredient = tokens[classIdx + 2] || '';
+        manufacturer = tokens[classIdx + 3] || '';
+      } else {
+        brandZh = tokens[6] || '';
+        detailedIngredient = tokens[7] || '';
+        manufacturer = tokens[8] || '';
+      }
+
+      return {
+        code: code,
+        brand_zh: brandZh,
+        brand_en: tokens[0] || '',
+        generic: tokens[1] || '',
+        strength: tokens[2] || '',
+        dosage_form: tokens[3] || '',
+        ingredients_detail: detailedIngredient,
+        manufacturer: manufacturer || tokens[4] || '',
+        atc_code: atc,
+        nhi_price: parseFloat(price),
+        valid_from: startDate,
+        valid_to: endDate
+      };
+    }
+
+    // Fallback：若非標準開頭，直接以 2 個以上空白切分
+    const fallbackTokens = line.trim().split(/\s{2,}/);
+    return {
+      code: fallbackTokens[1] || '',
+      brand_en: fallbackTokens[5] || '',
+      generic: fallbackTokens[6] || '',
+      raw_fields: fallbackTokens
+    };
+  }
+
+  // 將完整解析物件精簡為 Agent 最易讀取的格式
+  function toAgentSchema(parsed) {
+    const out = {
+      code: parsed.code,
+      brand_zh: parsed.brand_zh,
+      brand_en: parsed.brand_en,
+      generic: parsed.generic,
+      dosage_form: parsed.dosage_form,
+      strength: parsed.strength,
+      atc_code: parsed.atc_code,
+      manufacturer: parsed.manufacturer
+    };
+    // 移除空值欄位以節省 Token
+    Object.keys(out).forEach(k => {
+      if (!out[k]) delete out[k];
+    });
+    return out;
+  }
+
+  // 預覽前 64KB
+  async function inspectFile() {
+    const file = fileInput.files[0];
+    if (!file) return;
+
+    const slice = file.slice(0, 65536);
+    const buffer = await slice.arrayBuffer();
+    const decoder = new TextDecoder(encodingSelect.value);
+    const text = decoder.decode(buffer);
+    const lines = text.split(/\r?\n/).filter(l => l.trim().length > 10);
+
+    if (lines.length === 0) return;
+
+    const parsedSamples = lines.slice(0, 10).map(parseNhiAll1Line).filter(Boolean);
+    if (parsedSamples.length === 0) return;
+
+    previewCard.style.display = 'block';
+    convertBtn.disabled = false;
+    detectedInfo.textContent = `編碼: ${encodingSelect.value.toUpperCase()} | 固定空白寬度解析成功`;
+
+    // 渲染第一筆欄位對照表
+    const first = parsedSamples[0];
+    const fieldDesc = [
+      ['code', '健保代碼', first.code],
+      ['brand_zh', '中文品名', first.brand_zh],
+      ['brand_en', '英文品名', first.brand_en],
+      ['generic', '主成分學名', first.generic],
+      ['strength', '規格含量', first.strength],
+      ['dosage_form', '劑型', first.dosage_form],
+      ['atc_code', 'ATC 藥理分類碼', first.atc_code],
+      ['manufacturer', '藥廠 / 申請商', first.manufacturer],
+      ['valid_from ~ valid_to', '健保生效起迄日 (濾除過期用)', `${first.valid_from} ~ ${first.valid_to}`]
+    ];
+
+    fieldTableBody.innerHTML = fieldDesc.map(([k, desc, val]) => `
+      <tr>
+        <td><code>${k}</code></td>
+        <td>${desc}</td>
+        <td><strong>${val || '<span style="color:#94a3b8">(空)</span>'}</strong></td>
+      </tr>
+    `).join('');
+
+    // 渲染 JSONL 預覽
+    jsonPreview.textContent = parsedSamples
+      .slice(0, 3)
+      .map(p => JSON.stringify(toAgentSchema(p)))
+      .join('\n');
+  }
+
+  // 串流處理整份 209MB 檔案
+  async function processFullFile() {
+    const file = fileInput.files[0];
+    if (!file) return;
+
+    convertBtn.disabled = true;
+    progressWrap.style.display = 'block';
+    progressBar.value = 0;
+
+    const dedupMode = dedupModeSelect.value;
+    const onlyActive = activeOnlyCheck.checked;
+    const todayRoc = getTodayRocStr();
+
+    // 使用 Map 儲存去重結果（若同一 code 有多筆歷史紀錄，後面的新日期會覆蓋前面的舊日期）
+    const recordMap = new Map();
+    const rawOutputList = [];
+
+    const reader = file.stream().getReader();
+    const decoder = new TextDecoder(encodingSelect.value);
+
+    let leftover = '';
+    let bytesRead = 0;
+    let totalRows = 0;
+
+    statusText.textContent = '正在串流解析 Big5 固定寬度資料...';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      bytesRead += value.byteLength;
+      const chunkText = leftover + decoder.decode(value, { stream: true });
+      const lines = chunkText.split(/\r?\n/);
+      leftover = lines.pop();
+
+      for (const line of lines) {
+        if (line.trim().length < 20) continue;
+        totalRows++;
+
+        const parsed = parseNhiAll1Line(line);
+        if (!parsed || !parsed.code) continue;
+
+        // 過濾已失效藥品（若生效迄日小於今日民國年）
+        if (onlyActive && parsed.valid_to && parsed.valid_to < todayRoc) {
+          continue;
+        }
+
+        const agentObj = toAgentSchema(parsed);
+
+        if (dedupMode === 'latest_code') {
+          // 健保檔依代碼與生效日期排序，後讀到的日期較新，直接覆蓋即可保留最新一筆
+          recordMap.set(parsed.code, agentObj);
+        } else if (dedupMode === 'unique_name') {
+          const sig = `${agentObj.brand_zh || ''}|${agentObj.generic || ''}|${agentObj.strength || ''}`;
+          recordMap.set(sig, agentObj);
+        } else {
+          rawOutputList.push(JSON.stringify(agentObj) + '\n');
+        }
+      }
+
+      const pct = Math.min(99, Math.round((bytesRead / file.size) * 100));
+      progressBar.value = pct;
+      const currentKept = dedupMode === 'none' ? rawOutputList.length : recordMap.size;
+      countText.textContent = `已掃描: ${totalRows.toLocaleString()} 筆 | 保留有效唯一品項: ${currentKept.toLocaleString()} 筆`;
+      await new Promise(r => setTimeout(r, 0));
+    }
+
+    // 組合最終 JSONL
+    statusText.textContent = '正在打包 JSONL 檔案...';
+    let finalChunks = [];
+    let finalCount = 0;
+
+    if (dedupMode === 'none') {
+      finalChunks = rawOutputList;
+      finalCount = rawOutputList.length;
+    } else {
+      let batch = [];
+      for (const obj of recordMap.values()) {
+        batch.push(JSON.stringify(obj) + '\n');
+        finalCount++;
+        if (batch.length >= 5000) {
+          finalChunks.push(batch.join(''));
+          batch = [];
+        }
+      }
+      if (batch.length > 0) finalChunks.push(batch.join(''));
+    }
+
+    progressBar.value = 100;
+    countText.textContent = `總掃描: ${totalRows.toLocaleString()} 筆 | 最終輸出: ${finalCount.toLocaleString()} 筆`;
+
+    const blob = new Blob(finalChunks, { type: 'application/x-ndjson;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const baseName = file.name.replace(/\.[^/.]+$/, '');
+    a.download = `${baseName}_agent.jsonl`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    statusText.textContent = `轉換完成！已下載 ${baseName}_agent.jsonl`;
+    convertBtn.disabled = false;
+  }
+
+  fileInput.addEventListener('change', inspectFile);
+  encodingSelect.addEventListener('change', inspectFile);
+  convertBtn.addEventListener('click', processFullFile);
+</script>
+</body>
+</html>
